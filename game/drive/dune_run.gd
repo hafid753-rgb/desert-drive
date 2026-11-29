@@ -10,6 +10,8 @@ var flat: Sebkha
 var props: SmashProps
 var cam := Camera3D.new()
 var teaser := false
+var climb_demo := false
+var sand_showcase := false
 var t := 0.0
 var _cap := Label.new()
 var _shake := 0.0
@@ -18,6 +20,8 @@ var _shed_hit_t := -1.0
 var _cam_pos := Vector3.ZERO
 var _cam_look := Vector3.ZERO
 var _shot := -1
+var capture_dir := ""
+var _captured := {}
 
 const START_X := -330.0
 const CRATE_X := 124.0
@@ -26,60 +30,74 @@ const SHED_X := 150.0
 
 func _ready() -> void:
 	teaser = OS.get_cmdline_user_args().has("teaser")
+	climb_demo = OS.get_cmdline_user_args().has("climb-demo")
+	sand_showcase = OS.get_cmdline_user_args().has("sand-showcase")
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("output="):
+			capture_dir = arg.trim_prefix("output=")
+	if not capture_dir.is_empty():
+		DirAccess.make_dir_recursive_absolute(capture_dir)
 	Settings.quality = 2
+	if OS.has_feature("pc"):
+		get_viewport().msaa_3d = Viewport.MSAA_2X
 	_build_environment()
 	# a vast view: haze only far out
 	env.fog_depth_begin = 70.0
 	env.fog_depth_end = 1100.0
 	env.fog_height_density = 0.004
 	env.fog_density = 0.55
-	# light from behind the run, high enough that the giant side dunes
-	# do not shade the corridor (the car drives +x): the long
-	# windward faces catch the sun, the steep lee faces fall into shade
-	sun.rotation = Vector3(deg_to_rad(-46.0), deg_to_rad(-102.0), 0.0)
-	env.fog_depth_curve = 2.2
+	env.fog_depth_curve = 1.25
+	_golden_hour()
 	if OS.get_cmdline_user_args().has("sunset"):
 		_sunset()
 	sea = DuneSea.new()
 	add_child(sea)
-	if OS.get_cmdline_user_args().has("sunset"):
-		# the Journey sheen terms blow out with the sun this low: calm them
-		var sm := (sea.get_node("DuneMesh") as MeshInstance3D).material_override as ShaderMaterial
-		for k in ["ocean_strength", "sheen_strength", "sky_sheen_strength", "rim_strength"]:
-			sm.set_shader_parameter(k, 0.0)
-		sm.set_shader_parameter("glitter_strength", 3.0)
-		sm.set_shader_parameter("sand_color", Color(0.86, 0.56, 0.4))
-		sm.set_shader_parameter("shadow_color", Color(0.48, 0.36, 0.5))
+	var sand := (sea.get_node("DuneMesh") as MeshInstance3D).material_override as ShaderMaterial
+	sand.set_shader_parameter("sand_color", Color("D89D68"))
+	sand.set_shader_parameter("shadow_color", Color("B98470"))
 	flat = Sebkha.new()
 	add_child(flat)
 	add_child(SandInteraction.new())
 	var flare := LensFlare.new()
 	flare.sun = sun
+	flare.strength = 0.13
 	add_child(flare)
 	props = SmashProps.new()
 	add_child(props)
-	# crate stacks across the line, then the shed square on it
-	# a wall of crates square across the line, a second row behind
-	var cz := _path_z(CRATE_X)
-	for k in 3:
-		props.crate_stack(Vector3(CRATE_X, DuneSea.SEBKHA_Y, cz + (k - 1) * 3.2), 0.0, 3)
-	for k in 2:
-		props.crate_stack(Vector3(CRATE_X + 3.0, DuneSea.SEBKHA_Y, cz + (k - 0.5) * 3.2), 0.0, 2)
-	props.build_shed(Vector3(SHED_X, DuneSea.SEBKHA_Y, _path_z(SHED_X)), PI * 0.5)
+	if teaser:
+		# Keep the old scripted teaser intact; normal driving and the climb
+		# route have no destructible set dressing.
+		var cz := _path_z(CRATE_X)
+		for k in 3:
+			props.crate_stack(Vector3(CRATE_X, DuneSea.SEBKHA_Y, cz + (k - 1) * 3.2), 0.0, 3)
+		for k in 2:
+			props.crate_stack(Vector3(CRATE_X + 3.0, DuneSea.SEBKHA_Y, cz + (k - 0.5) * 3.2), 0.0, 2)
+		props.build_shed(Vector3(SHED_X, DuneSea.SEBKHA_Y, _path_z(SHED_X)), PI * 0.5)
 	car = DesertCar.new()
 	car.max_speed = 34.0
-	car.engine = 17.0
-	car.dust_scale = 2.4
+	car.engine = 12.0
+	car.dust_scale = 1.5
 	car.plume = true
+	car.sun_light = sun
 	car.water_fn = flat.is_water
+	car.ground_fn = sea.height
 	car.water_power = 0.9          # sheet water: a hiss of spray, little drag
 	car.water_drag = 0.18
 	add_child(car)
-	var sz := _path_z(START_X)
-	car.global_position = Vector3(START_X, sea.height(START_X, sz) + 0.1, sz)
+	var spawn_x := -150.0 if climb_demo else START_X
+	if sand_showcase:
+		spawn_x = -435.0
+	var sz := _path_z(spawn_x)
+	if sand_showcase:
+		sz = _showcase_line(spawn_x)
+	car.global_position = Vector3(spawn_x, sea.height(spawn_x, sz) + 0.1, sz)
 	car.yaw = -PI * 0.5
-	car.velocity = Vector3(18, 0, 0)
-	if teaser:
+	car.velocity = Vector3.ZERO if climb_demo else Vector3(18, 0, 0)
+	if sand_showcase:
+		car.autopilot = _showcase_input
+	elif climb_demo:
+		car.autopilot = _climb_autopilot
+	elif teaser:
 		car.autopilot = _autopilot
 	else:
 		car.autopilot = Callable()
@@ -103,8 +121,9 @@ func _ready() -> void:
 	_cap.add_theme_color_override("font_shadow_color", Color(0.2, 0.12, 0.08, 0.75))
 	_cap.add_theme_constant_override("shadow_offset_x", 2)
 	_cap.add_theme_constant_override("shadow_offset_y", 2)
-	_cap.add_theme_font_size_override("font_size", 22)
-	_cap.position = Vector2(48, 650)
+	_cap.add_theme_font_size_override("font_size", 21)
+	_cap.position = Vector2(36, 650)
+	_cap.visible = not sand_showcase
 	layer.add_child(_cap)
 
 
@@ -117,6 +136,20 @@ func _path_z(x: float) -> float:
 	var z := lerpf(dunes, lane, k)
 	var k2 := smoothstep(100.0, 118.0, x)
 	return lerpf(z, sin(CRATE_X * 0.05) * 5.0, k2)
+
+
+func _showcase_line(x: float) -> float:
+	var along := x + 435.0
+	return 161.0 + 0.10 * along + 17.0 * sin(along / 72.0)
+
+
+func _showcase_input() -> Array:
+	var p := car.global_position
+	var ahead := p.x + 12.0
+	var target_yaw := atan2(p.x - ahead, p.z - _showcase_line(ahead))
+	var turn := wrapf(target_yaw - car.yaw, -PI, PI)
+	var speed := Vector2(car.velocity.x, car.velocity.z).length()
+	return [clampf(0.50 + (12.0 - speed) * 0.16, 0.05, 1.0), clampf(-turn * 2.0, -1.0, 1.0), false]
 
 
 func _autopilot() -> Array:
@@ -132,10 +165,24 @@ func _autopilot() -> Array:
 	return [thr, steer, false]
 
 
+## First try the face directly at low speed, back onto flat ground, then
+## approach the same crest at an angle so the wheelbase sees a lower grade.
+func _climb_autopilot() -> Array:
+	if t < 4.2:
+		return [1.0, 0.0, false]
+	if t < 7.2:
+		return [-0.7, 0.0, false]
+	var desired := -PI * 0.5 + 0.65
+	var error := wrapf(desired - car.yaw, -PI, PI)
+	return [1.0, clampf(-error * 2.0, -1.0, 1.0), false]
+
+
 var _crate_hit_t := -1.0
 
 
 func _physics_process(_delta: float) -> void:
+	if not teaser:
+		return
 	if _crate_hit_t < 0.0 and car.global_position.x > CRATE_X - 3.0:
 		_crate_hit_t = t
 		if teaser:
@@ -157,14 +204,79 @@ func _process(delta: float) -> void:
 		if Engine.time_scale > 0.97:
 			Engine.time_scale = 1.0
 			_slowmo_until = -1.0
-	_camera(real)
+	if sand_showcase:
+		_showcase_camera(real)
+		if t >= 22.0:
+			get_tree().quit()
+	else:
+		_camera(real)
 	if teaser and _shed_hit_t > 0.0 and t - _shed_hit_t > 3.8:
 		Engine.time_scale = 1.0
 		get_tree().quit()
 	if teaser and t > 60.0:
 		get_tree().quit()
+	if climb_demo and not capture_dir.is_empty():
+		for marker in [[3.8, "straight-stall"], [10.1, "angled-climb"], [15.6, "flat-acceleration"]]:
+			if t >= marker[0] and not _captured.has(marker[1]):
+				_captured[marker[1]] = true
+				_capture_frame.call_deferred(marker[1])
+	if climb_demo and t > 16.5:
+		get_tree().quit()
 	if OS.get_cmdline_user_args().has("trace") and fmod(t, 0.5) < real:
-		print("t %.1f pos %s spd %.1f air %s water %s shot %d shed %s ts %.2f" % [t, car.global_position.snapped(Vector3.ONE * 0.1), Vector2(car.velocity.x, car.velocity.z).length(), car.airborne, car.in_water, _shot, props.shed_released, Engine.time_scale])
+		print("t %.1f pos %s spd %.1f grade %.1f grip %.2f slip %.2f air %s water %s shot %d shed %s ts %.2f" % [t, car.global_position.snapped(Vector3.ONE * 0.1), Vector2(car.velocity.x, car.velocity.z).length(), car.climb_angle, car.traction, car.wheel_slip, car.airborne, car.in_water, _shot, props.shed_released, Engine.time_scale])
+
+
+func _capture_frame(name: String) -> void:
+	await RenderingServer.frame_post_draw
+	get_viewport().get_texture().get_image().save_png(capture_dir.path_join(name + ".png"))
+
+
+## One moving car, viewed from the dune field, the rear wheel and the chase camera.
+func _showcase_camera(delta: float) -> void:
+	var p := car.global_position
+	var forward := Vector3(-sin(car.yaw), 0, -cos(car.yaw))
+	var right := Vector3(cos(car.yaw), 0, -sin(car.yaw))
+	var pos: Vector3
+	var look: Vector3
+	var shot: int
+	if t < 6.0:
+		shot = 10
+		var u := smoothstep(0.0, 6.0, t)
+		pos = p - forward * lerpf(33.0, 16.0, u) + right * lerpf(25.0, 13.0, u) + Vector3.UP * lerpf(10.2, 4.2, u)
+		look = p + forward * 9.0 + Vector3.UP * 1.2
+		cam.fov = 46.0
+	elif t < 10.2:
+		shot = 11
+		var u := smoothstep(6.0, 10.2, t)
+		pos = p + forward * lerpf(3.0, -4.0, u) + right * lerpf(6.3, 5.4, u) + Vector3.UP * lerpf(1.5, 1.16, u)
+		look = p + forward * lerpf(0.15, -0.3, u) + Vector3.UP * 0.56
+		cam.fov = 45.0
+	elif t < 13.8:
+		shot = 14
+		var u := smoothstep(10.2, 13.8, t)
+		pos = p - forward * lerpf(3.8, 4.9, u) + right * lerpf(2.5, 2.0, u) + Vector3.UP * 0.66
+		look = p + forward * 2.8 + right * 0.28 + Vector3.UP * 0.28
+		cam.fov = 56.0
+	elif t < 18.0:
+		shot = 12
+		pos = p - forward * 8.8 + right * 2.4 + Vector3.UP * 2.7
+		look = p + forward * 7.0 + Vector3.UP * 0.85
+		cam.fov = 54.0
+	else:
+		shot = 13
+		var u := smoothstep(18.0, 22.0, t)
+		pos = p - forward * lerpf(10.0, 29.0, u) - right * lerpf(5.0, 19.0, u) + Vector3.UP * lerpf(3.2, 8.0, u)
+		look = p + forward * 7.0 + Vector3.UP * 0.65
+		cam.fov = 47.0
+	if shot != _shot:
+		_cam_pos = pos
+		_cam_look = look
+		_shot = shot
+	var k := 1.0 - exp(-13.0 * delta)
+	_cam_pos = _cam_pos.lerp(pos, k)
+	_cam_look = _cam_look.lerp(look, k)
+	cam.global_position = Vector3(_cam_pos.x, maxf(_cam_pos.y, sea.height(_cam_pos.x, _cam_pos.z) + 0.55), _cam_pos.z)
+	cam.look_at(_cam_look, Vector3.UP)
 
 
 func _camera(delta: float) -> void:
@@ -177,6 +289,12 @@ func _camera(delta: float) -> void:
 	var shot := 0
 	if not teaser:
 		shot = 1
+		var speed_kmh := int(round(Vector2(car.velocity.x, car.velocity.z).length() * 3.6))
+		_cap.text = "%d km/h  ·  slope %d°  ·  grip %d%%" % [speed_kmh, int(round(car.climb_angle)), int(round(car.traction * 100.0))]
+		if climb_demo:
+			_cap.text = ("STRAIGHT CLIMB — wheels spin" if t < 4.2 else ("BACK TO FLAT SAND" if t < 7.2 else "ANGLED APPROACH — carry momentum")) + "   |   " + _cap.text
+		else:
+			_cap.text += "   |   arrows: drive / steer   space: handbrake"
 	elif t < 6.0:
 		shot = 0
 	elif p.x < -20.0:
@@ -202,10 +320,11 @@ func _camera(delta: float) -> void:
 			_cap.text = "DESERT DRIVE  —  the dune sea"
 		1:
 			# low chase over the crests
-			pos = p - fwd * 9.5 + Vector3(0, 3.0, 0) + right * 1.5
-			look = p + fwd * 10.0 + Vector3(0, 0.5, 0)
+			pos = p - fwd * (6.0 if climb_demo else 9.5) + Vector3(0, 6.0 if climb_demo else 3.0, 0) + right * (9.0 if climb_demo else 1.5)
+			look = p + fwd * (5.0 if climb_demo else 10.0) + Vector3(0, 0.5, 0)
 			smooth = 7.0
-			_cap.text = "OVER THE CRESTS  —  airtime · dust trail"
+			if teaser:
+				_cap.text = "OVER THE CRESTS  —  airtime · dust trail"
 		2:
 			# racing alongside across the sebkha water
 			pos = p + right * 9.0 - fwd * 3.0 + Vector3(0, 1.6, 0)
@@ -257,3 +376,34 @@ func _sunset() -> void:
 	env.fog_light_color = Color(0.78, 0.46, 0.4)
 	env.fog_sun_scatter = 0.05
 	env.fog_density = 0.35
+
+
+func _golden_hour() -> void:
+	# A low but still readable sun models the dune crests while cooler sky
+	# fill keeps the shaded faces and silver-blue car distinct from the sand.
+	sun.rotation = Vector3(deg_to_rad(-17.5), deg_to_rad(68.0), 0.0)
+	sun.light_color = Color("FFDCB3")
+	sun.light_energy = 1.10
+	# Tight near cascades keep the low sun from striping sand and body panels.
+	sun.directional_shadow_max_distance = 72.0
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+	sun.shadow_normal_bias = 2.5
+	sun.shadow_bias = 0.18
+	sun.shadow_blur = 1.1
+	sun.light_angular_distance = 0.7
+	var sky := env.sky.sky_material as ProceduralSkyMaterial
+	sky.sky_top_color = Color("587FA6")
+	sky.sky_horizon_color = Color("F2C399")
+	sky.ground_horizon_color = sky.sky_horizon_color
+	sky.ground_bottom_color = Color("875E4E")
+	sky.sky_curve = 0.32
+	sky.sun_angle_max = 7.0
+	env.ambient_light_color = Color("B5BED5")
+	env.ambient_light_energy = 0.46
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	env.fog_light_color = Color("E4B796")
+	env.fog_sun_scatter = 0.10
+	env.fog_density = 0.72
+	env.fog_depth_begin = 70.0
+	env.fog_depth_end = 680.0
+	env.fog_sky_affect = 0.20

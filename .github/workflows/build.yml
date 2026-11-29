@@ -40,10 +40,10 @@ jobs:
       - name: Import project
         run: ~/godot/godot --headless --path . --import
 
-      - name: Combat tests
+      - name: Driving regressions
         run: |
-          ~/godot/godot --headless --path . --fixed-fps 60 res://tests/combat_test.tscn
-          ~/godot/godot --headless --path . --fixed-fps 60 res://tests/village_test.tscn
+          ~/godot/godot --headless --path . --fixed-fps 60 res://tests/dune_climb_test.tscn -- climb-demo
+          ~/godot/godot --headless --path . --fixed-fps 60 res://tests/dune_showcase_test.tscn -- sand-showcase
 
       - uses: actions/setup-java@v4
         with:
