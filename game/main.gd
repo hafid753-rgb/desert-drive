@@ -127,8 +127,8 @@ func apply_quality() -> void:
 	for mi in find_children("*", "MeshInstance3D", true, false):
 		var m = mi.material_override
 		if m is ShaderMaterial and m.shader and m.shader.resource_path.ends_with("sand_ripple.gdshader"):
-			m.set_shader_parameter("glitter_strength", [0.0, 9.0, 9.0][q])
-			m.set_shader_parameter("ocean_strength", [0.2, 0.3, 0.3][q])
+			m.set_shader_parameter("glitter_strength", [0.0, 4.5, 6.0][q])
+			m.set_shader_parameter("ocean_strength", [1.2, 1.5, 1.5][q])
 	for o in get_children().filter(func(c): return c is Oasis):
 		if o.reflection:
 			o.reflection.set_process(q == 2)

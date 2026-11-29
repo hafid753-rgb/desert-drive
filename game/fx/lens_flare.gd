@@ -8,6 +8,7 @@ extends CanvasLayer
 
 var sun: DirectionalLight3D
 var intensity := 0.0
+var strength := 1.0
 var _rect := ColorRect.new()
 var _mat := ShaderMaterial.new()
 var _sun_px := Vector2.ZERO
@@ -50,7 +51,7 @@ func _process(delta: float) -> void:
 	intensity = lerpf(intensity, target, 1.0 - exp(-6.0 * delta))
 	var size := get_viewport().get_visible_rect().size
 	_rect.visible = intensity > 0.002
-	_mat.set_shader_parameter("intensity", intensity)
+	_mat.set_shader_parameter("intensity", intensity * strength)
 	_mat.set_shader_parameter("sun_uv", _sun_px / size)
 	_mat.set_shader_parameter("aspect", size.x / size.y)
 
